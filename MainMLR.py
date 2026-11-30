@@ -1,217 +1,184 @@
+import time                 #provides timing for benchmarks
+from numpy  import *        #provides complex math and array functions
+from sklearn import svm     #provides Support Vector Regression
 import csv
-import time
-from pathlib import Path
+import os
 
-import numpy as np
-
+#Local files created by me
+import mlr
 import FromDataFileMLR
 import FromFinessFileMLR
-import mlr
 
-
-class R2SortedCSVWriter:
-    def __init__(self, file_name):
-        self.file_out = open(file_name, "w", newline="", encoding="utf-8")
-        self.writer = csv.writer(self.file_out)
-        self.header = None
-        self.rows = []
-
-    def writerow(self, row):
-        if self.header is None:
-            self.header = row
-        else:
-            self.rows.append(row)
-
-    def close(self):
-        try:
-            if self.header is not None:
-                self.writer.writerow(self.header)
-            self.rows.sort(key=lambda row: float(row[3]), reverse=True)
-            self.writer.writerows(self.rows)
-        finally:
-            self.file_out.close()
-
-
-class FitnessAnalyzer:
-    def __init__(self, fitnessdata=None, random_state=None):
-        self.fitnessdata = fitnessdata or FromFinessFileMLR.FitnessResults()
-        self.rng = np.random.default_rng(random_state)
-
+class BPSO:
+    def __init__(self, numOfPop, numOfFea):
+        # Acquires and formats data from Train, Validation, Test .csv files
+        self.filedata = FromDataFileMLR.DataFromFile()
+        # Performs data analysis on training, validation, and test data
+        self.analyzer = FromFinessFileMLR.FitnessResults()
+        self.NumIterations = 1000
+        self.alpha = 0.5  # starting alpha value
+        self.GlobalBestRow = ndarray(numOfFea)  # best-fitting population yet found
+        self.GlobalBestFitness = 10000  # fitness of GlobalBestRow, initialized very high
+        self.VelocityM = ndarray((numOfPop, numOfFea))  # Velocity matrix
+        self.LocalBestM = ndarray((numOfPop, numOfFea))  # local best matrix
+        self.LocalBestM_Fit = ndarray(numOfPop)  # local best matrix fitnesses
+    #------------------------------------------------------------------------------
+    def getRand(self):
+        return int.from_bytes(os.urandom(8), byteorder="big") / ((1 << 64) - 1)
+    #------------------------------------------------------------------------------
+    def CreateInitialVelocity(self, numOfPop, numOfFea):
+        # Each element in initial VelocityMatrix is randomly determined
+        for i in range(numOfPop):
+            for j in range(numOfFea):
+                self.VelocityM[i][j] = random.random() # returns a randm number between 0 and 1
+    #------------------------------------------------------------------------------
     def getAValidrow(self, numOfFea, eps=0.015):
-        if numOfFea <= 0:
-            raise ValueError("numOfFea must be greater than zero.")
-        if not 0 < eps <= 1:
-            raise ValueError("eps must be greater than zero and at most one.")
-
-        return (self.rng.random(numOfFea) < eps).astype(int)
-
+        # Returns a row with at least three features
+        sum = 0
+        while (sum < 5) or (sum >15):
+           V = zeros(numOfFea)
+           for j in range(numOfFea):
+              r = random.uniform(0,1)
+              if (r < eps):
+                 V[j] = 1
+              else:
+                 V[j] = 0
+           sum  = V.sum()
+        return V
+    #------------------------------------------------------------------------------
     def Create_A_Population(self, numOfPop, numOfFea):
-        if numOfPop <= 0:
-            raise ValueError("numOfPop must be greater than zero.")
-        population = np.array(
-            [self.getAValidrow(numOfFea) for _ in range(numOfPop)],
-            dtype=int,
-        )
-        return population.reshape(numOfPop, numOfFea)
+        # Initializes the first population using getAValidRow
+        population = random.random((numOfPop,numOfFea))
+        for i in range(numOfPop):
+            V = self.getAValidrow(numOfFea)
+            for j in range(numOfFea):
+                population[i][j] = V[j]
+        return population
+    #------------------------------------------------------------------------------
+    # The following creates an output file. Every time a model is created the
+    # descriptors of the model, the ame of the model (ex: "MLR" for multiple
+    # linear regression of "SVM" support vector machine) the R^2 of training, Q^2
+    # of training,R^2 of validation, and R^2 of test is placed in the output file
+    def createAnOutputFile(self):
+        file_name = None
+        algorithm = None
 
-    def createAnOutputFile(self, algorithm=None):
         timestamp = time.strftime("%Y-%m-%d-%H-%M-%S", time.localtime())
-        algorithm_name = algorithm.__class__.__name__ if algorithm is not None else "MLR"
-        file_name = Path(__file__).resolve().parent / f"{algorithm_name}_{timestamp}.csv"
-        file_writer = R2SortedCSVWriter(file_name)
-        file_writer.writerow(
-            [
-                "Descriptor ID",
-                "Fitness",
-                "Model",
-                "R2",
-                "Q2",
-                "R2Pred_Validation",
-                "R2Pred_Test",
-            ]
-        )
-        return file_writer
+        if ( (file_name == None) and (algorithm != None)):
+            file_name = "{}_{}_gen{}_{}.csv".format(algorithm.__class__.__name__,
+                            algorithm.model.__class__.__name__, algorithm.gen_max,timestamp)
+        elif file_name==None:
+            file_name = "{}.csv".format(timestamp)
+        fileOut = open(file_name, 'w')
+        fileW = csv.writer(fileOut)
 
-    def createANewPopulation(self, numOfPop, numOfFea, OldPopulation, fitness):
-        OldPopulation = np.asarray(OldPopulation, dtype=int)
-        fitness = np.asarray(fitness, dtype=float)
-        if OldPopulation.shape != (numOfPop, numOfFea):
-            raise ValueError("OldPopulation shape does not match the requested size.")
-        if fitness.shape != (numOfPop,) or not np.all(np.isfinite(fitness)):
-            raise ValueError("Fitness must contain one finite value per population row.")
-        if numOfPop < 2:
-            raise ValueError("At least two population members are needed for selection.")
+        fileW.writerow(['Descriptor ID', 'Fitness', 'Model','R2', 'Q2',
+                'R2Pred_Validation', 'R2Pred_Test'])
 
-        parent_indices = np.argsort(fitness)[:2]
-        mom = OldPopulation[parent_indices[0]].tolist()
-        dad = OldPopulation[parent_indices[1]].tolist()
+        return fileW
+    #-------------------------------------------------------------------------------------------
+    def createANewPopulation(self, numOfPop, numOfFea, OldPopulation):
+        # The following sets the value of NewPopulation to te Old Population to start with:
+        NewPopulation = OldPopulation.copy()
+        # Then it updates the value of alpha and the value pf "p"
+        # Next it will go through the new population and changes the values based on
+        # what is given in the algorithm. The change will take place using the currrent
+        # value of velocity matrix, local bet matrix and global best row.
+        
+        return NewPopulation.copy()
+    #-------------------------------------------------------------------------------------------
+    def FindGlobalBestRow(self):
+        # this routine finds the GlobalBetRow and update its fitness if necessary
+        return
 
-        crossover_point = int(self.rng.integers(1, numOfFea))
-        child1 = mom[:crossover_point] + dad[crossover_point:]
-        child2 = dad[:crossover_point] + mom[crossover_point:]
-        new_population = [mom, dad, child1, child2][:numOfPop]
-        while len(new_population) < numOfPop:
-            new_population.append(self.getAValidrow(numOfFea).tolist())
-        return np.asarray(new_population, dtype=int)
+    #-------------------------------------------------------------------------------------------
+    def UpdateLocalMatrix(self, NewPopulation, NewPopFitness):
+        # this routine finds the LocalBestMatrix and update the fitnesses if necessary
+        return
 
-    def PerformOneThousandIteration(
-        self,
-        numOdPop,
-        numOfFea,
-        population,
-        fitness,
-        model,
-        fileW,
-        TrainX,
-        TrainY,
-        ValidateX,
-        ValidateY,
-        TestX,
-        TestY,
-        fittingStatus=False,
-        R2req_train=0.6,
-        Q2req_train=0.5,
-        R2req_validate=0.5,
-        R2req_test=0.5,
-        R2max=1.0,
-    ):
-        for generation in range(1, 1001):
-            if fittingStatus:
-                break
+    #-------------------------------------------------------------------------------------------
+    def UpdateVelocityMatrix(self, NewPop, c1=2, c2=2, inertiaWeight=0.9):
+        # This routine updates the value of velocity matrix using the
+        # constants c1, and c2, and local best matrx and global best row. 
+        # and returns the value of average velocity. The values of each 
+        # Velocity[i][j] must be positive. Therefore, you need to take the 
+        # absolute value of the Velocity[i][j]. This function adds all velocity
+        # together and returns the average velocity
+        vcount = abs(NewPop).sum()
+        return vcount / NewPop.size
+    #-------------------------------------------------------------------------------------------
+    def PerformOneThousndIterations(self, numOfPop, numOfFea, population, fitness, model, fileW,
+                                   TrainX, TrainY, ValidateX, ValidateY, TestX, TestY):
+        NumOfGenerations = 1
+        waittime = 0  # tracks how many passes have occurred since a certain time X
 
-            population = self.createANewPopulation(
-                numOdPop, numOfFea, population, fitness
-            )
-            fittingStatus, fitness = self.fitnessdata.validate_model(
-                model,
-                fileW,
-                population,
-                TrainX,
-                TrainY,
-                ValidateX,
-                ValidateY,
-                TestX,
-                TestY,
-                R2req_train,
-                Q2req_train,
-                R2req_validate,
-                R2req_test,
-                R2max,
-            )
-            print(f"Generation {generation}")
-            if fittingStatus:
-                print("Model requirements met; stopping.")
+        while NumOfGenerations < self.NumIterations:
+            print("Generation", NumOfGenerations)
+            OldPopulation = population.copy()
+            population, popchanges = self.createANewPopulation(numOfPop, numOfFea, OldPopulation)
+            fittingStatus, fitness = self.analyzer.validate_model(model,fileW, population,
+                                    TrainX, TrainY, ValidateX, ValidateY, TestX, TestY)
 
+            self.UpdateLocalMatrix(population, fitness)
+            self.FindGlobalBestRow()
+            avgV = self.UpdateVelocityMatrix(population)
 
+            NumOfGenerations = NumOfGenerations + 1
+        return
+#end of BPSO class
+
+#--------------------------------------------------------------------------------------------
+#Main program
 def main():
+    # Number of descriptor should be 385 and number of population should be 50 or more
+    numOfPop = 50
+    numOfFea = 2599  # this is the number of features. Yours could be a bit different
+
+    # create an object of Multiple Linear Regression model.
+    # The class is located in mlr file
     model = mlr.MLR()
-    filedata = FromDataFileMLR.DataFromFile()
-    analyzer = FitnessAnalyzer()
-    file_writer = analyzer.createAnOutputFile(model)
+    dataminer = BPSO(numOfPop, numOfFea)
 
-    num_of_population = 50
-    r2req_train = 0.5
-    q2req_train = 0.5
-    r2req_validate = 0.5
-    r2req_test = 0.5
-    r2max = 1.0
+    # create an output file. Name the object to be FileW 
+    fileW = dataminer.createAnOutputFile()
 
-    try:
-        TrainX, TrainY, ValidateX, ValidateY, TestX, TestY = (
-            filedata.getAllOfTheData()
-        )
-        TrainX, ValidateX, TestX = filedata.rescaleTheData(
-            TrainX, ValidateX, TestX
-        )
-        num_of_features = TrainX.shape[1]
-        print("Population size:", num_of_population)
-        print("Feature count:", num_of_features)
+    # we continue exhancing the model; however if after 1000 iteration no
+    # enhancement is done, we can quit
+    unfit = 1000
 
-        population = analyzer.Create_A_Population(
-            num_of_population, num_of_features
-        )
-        fitting_status, fitness = analyzer.fitnessdata.validate_model(
-            model,
-            file_writer,
-            population,
-            TrainX,
-            TrainY,
-            ValidateX,
-            ValidateY,
-            TestX,
-            TestY,
-            r2req_train,
-            q2req_train,
-            r2req_validate,
-            r2req_test,
-            r2max,
-        )
-        if fitting_status:
-            print("Model requirements met; stopping.")
+    # Final model requirements: The following is used to evaluate each model. The minimum
+    # values for R^2 of training should be 0.6, R^2 of Validation should be 0.5 and R^2 of
+    # test should be 0.5
+    R2req_train    = .6 
+    R2req_validate = .5
+    R2req_test     = .5
 
-        analyzer.PerformOneThousandIteration(
-            num_of_population,
-            num_of_features,
-            population,
-            fitness,
-            model,
-            file_writer,
-            TrainX,
-            TrainY,
-            ValidateX,
-            ValidateY,
-            TestX,
-            TestY,
-            fitting_status,
-            r2req_train,
-            q2req_train,
-            r2req_validate,
-            r2req_test,
-            r2max,
-        )
-    finally:
-        file_writer.close()
+    # getAllOfTheData is in FromDataFileMLR file. The following places the data
+    # (training data, validation data, and test data) into associated matrices
+    TrainX, TrainY, ValidateX, ValidateY, TestX, TestY = dataminer.filedata.getAllOfTheData()
+    TrainX, ValidateX, TestX = dataminer.filedata.rescaleTheData(TrainX, ValidateX, TestX)
 
+    fittingStatus = unfit
+    # Initializing and finding the fitness of the first population
+    population = dataminer.Create_A_Population(numOfPop,numOfFea)
+    fittingStatus, fitness = dataminer.analyzer.validate_model(model,fileW, population,
+        TrainX, TrainY, ValidateX, ValidateY, TestX, TestY)
 
+    # Initializing the first VelocityMatrix
+    dataminer.CreateInitialVelocity(numOfPop, numOfFea)
+    # initializing LocalBestMatrix as the initial population
+    dataminer.LocalBestM = population.copy()
+    # initializing LocalBestMatrix's fitness as the initial population's fitness
+    dataminer.LocalBestM_Fit = fitness.copy()
+    dataminer.FindGlobalBestRow()
+
+    dataminer.PerformOneThousndIterations(numOfPop, numOfFea, population, fitness, model, fileW,
+                               TrainX, TrainY, ValidateX, ValidateY, TestX, TestY)
+#main routine ends in here
+#------------------------------------------------------------------------------
 if __name__ == "__main__":
     main()
+#------------------------------------------------------------------------------
+
+
+
