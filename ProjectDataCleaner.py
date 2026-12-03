@@ -527,13 +527,13 @@ def SaveSplitFiles(final_matrix):
 
     splits = {
         "Train": ([], []),
-        "Valid": ([], []),
+        "Validation": ([], []),
         "Test": ([], []),
     }
 
     # IC50 in nM is inversely related to pIC50, so descending IC50 sorts ascending pIC50.
     sorted_rows = sorted(final_matrix[1:], key=lambda row: float(row[0]), reverse=True)
-    split_by_position = ("Train", "Train", "Valid", "Test")
+    split_by_position = ("Train", "Train", "Validation", "Test")
     for row_index, row in enumerate(sorted_rows):
         split_name = split_by_position[row_index % len(split_by_position)]
         x_rows, y_rows = splits[split_name]
@@ -541,7 +541,7 @@ def SaveSplitFiles(final_matrix):
         y_rows.append((row[0],))
 
     for split_name, (x_rows, y_rows) in splits.items():
-        for suffix, rows in (("X", x_rows), ("Y", y_rows)):
+        for suffix, rows in (("-Data", x_rows), ("-pIC50", y_rows)):
             output_file = Path(__file__).with_name(f"{split_name}{suffix}.csv")
             with output_file.open("w", newline="", encoding="utf-8") as csv_file:
                 csv.writer(csv_file).writerows(rows)
@@ -570,15 +570,8 @@ def SaveMatrices(file_name):
         print(f"CSV file saved to: {output_file.name}")
         return output_file
 
-    part_files = tuple(
-        save_csv(rows, f"Part{part_number}.csv")
-        for part_number, rows in enumerate(
-            (Part2, Part3, Part4, Part5, Part6, Part7, Part8, Part9, Part10),
-            start=2,
-        )
-    )
     final_file = save_csv(final, "FinalCleanedData.csv")
-    return part_files, final_file
+    return final_file
 
 
 if __name__ == "__main__":
