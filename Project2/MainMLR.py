@@ -2,7 +2,7 @@ import time                 #provides timing for benchmarks
 from random import random
 
 from numpy  import *        #provides complex math and array functions
-from sklearn import svm     #provides Support Vector Regression
+#from sklearn import svm     #provides Support Vector Regression
 import csv
 import os
 
@@ -22,11 +22,13 @@ class BPSO:
         self.alphaStart = 0.5
         self.alphaEnd = 0.33
         self.minFeatures = 3
+        self.maxFeatures = 15  # no particle may keep more than this many features
         self.GlobalBestRow = ndarray(numOfFea)  # best-fitting population yet found
         self.GlobalBestFitness = 10000  # fitness of GlobalBestRow, initialized very high
         self.VelocityM = ndarray((numOfPop, numOfFea))  # Velocity matrix
         self.LocalBestM = ndarray((numOfPop, numOfFea))  # local best matrix
         self.LocalBestM_Fit = ndarray(numOfPop)  # local best matrix fitnesses
+
     #------------------------------------------------------------------------------
     def getRand(self):
         return int.from_bytes(os.urandom(8), byteorder="big") / ((1 << 64) - 1)
@@ -126,12 +128,20 @@ class BPSO:
         NewPopulation = where(fromLocal, self.LocalBestM, NewPopulation)
         NewPopulation = where(fromGlobal, self.GlobalBestRow, NewPopulation)
 
+        mutationRate = 2.0 / numOfFea  # about 2 bit flips per particle per generation
+        flip = random.random(NewPopulation.shape) < mutationRate
+        NewPopulation = where(flip, 1 - NewPopulation, NewPopulation)
+
         for i in range(numOfPop):
-            deficit = self.minFeatures - int(NewPopulation[i].sum())
-            if deficit > 0:
+            count = int(NewPopulation[i].sum())
+            if count < self.minFeatures:
                 off = where(NewPopulation[i] == 0)[0]
-                pick = random.choice(off, deficit, replace = False)
+                pick = random.choice(off, self.minFeatures - count, replace=False)
                 NewPopulation[i][pick] = 1
+            elif count > self.maxFeatures:
+                on = where(NewPopulation[i] == 1)[0]
+                drop = random.choice(on, count - self.maxFeatures, replace=False)
+                NewPopulation[i][drop] = 0
 
         popChanges = int((NewPopulation != OldPopulation).sum())
         
@@ -195,18 +205,16 @@ def main():
     # Number of descriptor should be 385 and number of population should be 50 or more
     numOfPop = 50
     numOfFea = 1601  # this is the number of features. Yours could be a bit different
-
     # create an object of Multiple Linear Regression model.
     # The class is located in mlr file
     model = mlr.MLR()
     dataminer = BPSO(numOfPop, numOfFea)
-
     # create an output file. Name the object to be FileW 
     fileW = dataminer.createAnOutputFile()
 
     # we continue exhancing the model; however if after 1000 iteration no
     # enhancement is done, we can quit
-    unfit = 1000
+    unfit = 10
 
     # Final model requirements: The following is used to evaluate each model. The minimum
     # values for R^2 of training should be 0.6, R^2 of Validation should be 0.5 and R^2 of
@@ -219,6 +227,7 @@ def main():
     # (training data, validation data, and test data) into associated matrices
     TrainX, TrainY, ValidateX, ValidateY, TestX, TestY = dataminer.filedata.getAllOfTheData()
     TrainX, ValidateX, TestX = dataminer.filedata.rescaleTheData(TrainX, ValidateX, TestX)
+
     fittingStatus = unfit
     # Initializing and finding the fitness of the first population
     population = dataminer.Create_A_Population(numOfPop,numOfFea)
